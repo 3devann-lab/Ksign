@@ -20,26 +20,49 @@ struct FeatherApp: App {
 	@StateObject var logsManager = LogsManager.shared
 	let storage = Storage.shared
 
+	@State private var isUnlocked = false
+	@State private var pendingURL: URL?
+
 	var body: some Scene {
 		WindowGroup {
-			VStack {
-                ExtractHeaderView(extractManager: extractManager)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-				DownloadHeaderView(downloadManager: downloadManager)
-					.transition(.move(edge: .top).combined(with: .opacity))
-				VariedTabbarView()
-					.environment(\.managedObjectContext, storage.context)
-					.onOpenURL(perform: _handleURL)
-					.transition(.move(edge: .top).combined(with: .opacity))
+			Group {
+				if isUnlocked {
+					VStack {
+						ExtractHeaderView(extractManager: extractManager)
+							.transition(.move(edge: .top).combined(with: .opacity))
+						DownloadHeaderView(downloadManager: downloadManager)
+							.transition(.move(edge: .top).combined(with: .opacity))
+						VariedTabbarView()
+							.environment(\.managedObjectContext, storage.context)
+							.transition(.move(edge: .top).combined(with: .opacity))
+					}
+					.animation(.smooth, value: downloadManager.manualDownloads.description)
+					.animation(.smooth, value: extractManager.extractItems.description)
+					.onReceive(accentColorManager.objectWillChange) { _ in
+						accentColorManager.updateGlobalTintColor()
+					}
+					.onAppear {
+						accentColorManager.updateGlobalTintColor()
+						if logsManager.isCapturing { logsManager.startCapture() }
+						if let url = pendingURL {
+							pendingURL = nil
+							DispatchQueue.main.async { _handleURL(url) }
+						}
+					}
+					.transition(.opacity)
+				} else {
+					EggClickerView {
+						withAnimation(.easeInOut(duration: 0.35)) { isUnlocked = true }
+					}
+					.transition(.opacity)
+				}
 			}
-			.animation(.smooth, value: downloadManager.manualDownloads.description)
-            .animation(.smooth, value: extractManager.extractItems.description)
-			.onReceive(accentColorManager.objectWillChange) { _ in
-				accentColorManager.updateGlobalTintColor()
-			}
-			.onAppear {
-				accentColorManager.updateGlobalTintColor()
-				if logsManager.isCapturing { logsManager.startCapture() }
+			.onOpenURL { url in
+				if isUnlocked {
+					_handleURL(url)
+				} else {
+					pendingURL = url
+				}
 			}
 		}
 	}

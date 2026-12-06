@@ -1,14 +1,23 @@
-name: Beta Build
+name: Build
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "**" ]
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    name: Build Beta
+    name: Build IPA
     runs-on: macos-26
+    env:
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
 
     steps:
       - name: Checkout Code
@@ -18,60 +27,46 @@ jobs:
           submodules: recursive
 
       - name: Build
-        run: |
-          make
+        run: make
 
-      - name: Update Beta Release
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ksign-${{ github.run_number }}
+          path: packages/Ksign.ipa
+
+      - name: Publish Release
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          LATEST_OFFICIAL_TAG=$(git describe --tags --match "v*" --abbrev=0 2>/dev/null || echo "")
-          COMMIT_MSG=$(git log -1 --pretty=%B)
-          echo "## Commit: \`$COMMIT_MSG\` (${{ github.sha }})" >> release_notes.md
-          echo "### New in this build (Compared to $LATEST_OFFICIAL_TAG):" >> release_notes.md
-            
-          CHANGES=$(git log --pretty=format:"* %s (%h)" ${LATEST_OFFICIAL_TAG}..HEAD)
-            
-          if [ -z "$CHANGES" ]; then
-            echo "* No code changes since $LATEST_OFFICIAL_TAG" >> release_notes.md
-          else
-            echo "$CHANGES" >> release_notes.md
-          fi
-          
-          echo "### Commit SHA: ${{ github.sha }}" >> release_notes.md
-          
-          cat release_notes.md
+          VERSION=$(grep -m1 "MARKETING_VERSION" Ksign.xcodeproj/project.pbxproj | sed -E 's/.*= *([^;]+);/\1/' | tr -d ' "')
+          TAG="v${VERSION}-build.${{ github.run_number }}"
+          COMMIT_MSG=$(git log -1 --pretty=%s)
 
-          gh release delete beta --cleanup-tag -y || true
-          
-          gh release create beta "packages/Ksign.ipa" \
-            --title "Latest Beta Build" \
-            --notes "$(cat release_notes.md)" \
-            --prerelease \
-            --target ${{ github.sha }}
+          {
+            echo "## ${COMMIT_MSG}"
+            echo
+            echo "Branch: \`${{ github.ref_name }}\`"
+            echo "Commit: ${{ github.sha }}"
+            echo
+            echo "### Recent changes"
+            git log --pretty=format:"* %s (%h)" -10
+          } > release_notes.md
+
+          gh release create "$TAG" "packages/Ksign.ipa" \
+            --title "Ksign ${VERSION} (build ${{ github.run_number }})" \
+            --notes-file release_notes.md \
+            --target ${{ github.sha }} \
+            --latest
 
       - name: Notify Discord
-        env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        if: env.DISCORD_WEBHOOK != '' && github.ref == 'refs/heads/main'
         run: |
           COMMIT_MSG=$(git log -1 --pretty=%B)
-          
-          REPO="${{ github.repository }}"
-          TAG="beta"
-          FILENAME="Ksign.ipa"
-          
-          DOWNLOAD_URL="https://github.com/$REPO/releases/download/$TAG/$FILENAME"
-          RELEASE_URL="https://github.com/$REPO/releases/tag/$TAG"
-          
-          echo "Sending link to Discord..."
-          
+          RELEASE_URL="https://github.com/${{ github.repository }}/releases/latest"
           jq -n \
             --arg commit_msg "$COMMIT_MSG" \
-            --arg download_url "$DOWNLOAD_URL" \
             --arg release_url "$RELEASE_URL" \
-            '{content: "**New Beta Released!**\n\nChanges: `\($commit_msg)`\n\n[**Download IPA**](\($download_url))\n[View Release](\($release_url))"}' > discord_payload.json
-
-          curl -v \
-            -H "Content-Type: application/json" \
-            -d @discord_payload.json \
-            "$DISCORD_WEBHOOK"
+            '{content: "**New Build Released!**\n\nChanges: `\($commit_msg)`\n\n[View Release](\($release_url))"}' > discord_payload.json
+          curl -s -H "Content-Type: application/json" -d @discord_payload.json "$DISCORD_WEBHOOK"
